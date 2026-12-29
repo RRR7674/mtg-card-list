@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.github.com https://gist.githubusercontent.com">
+<title>MTG 所有カード一覧</title>
+<style>
+:root { color-scheme: light dark; --bg: #f6f7f9; --surface: #fff; --text: #1c2430; --muted: #5b6675; --border: #d9dee6; --accent: #1f5fbf; --accent-soft: #e3edfb; }
+@media (prefers-color-scheme: dark) { :root { --bg: #12161c; --surface: #1a2028; --text: #e6eaf0; --muted: #9aa6b5; --border: #303945; --accent: #8db8f5; --accent-soft: #223349; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; }
+main { max-width: 1000px; margin: 0 auto; padding: 20px 16px 48px; }
+h1 { margin: 0; font-size: 22px; }
+p { margin: 4px 0; color: var(--muted); font-size: 13px; }
+#controls { display: grid; gap: 10px; margin: 16px 0 12px; }
+#controls[hidden] { display: none; }
+input, select, button { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; min-height: 40px; padding: 6px 10px; }
+input { width: 100%; font-size: 16px; }
+.line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.line button { min-height: 34px; padding: 2px 10px; font-size: 13px; cursor: pointer; }
+button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); }
+th, td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; }
+th { font-size: 13px; color: var(--muted); font-weight: 600; }
+td small { display: block; color: var(--muted); font-size: 13px; }
+.kind, .mana { color: var(--muted); font-size: 13px; }
+[hidden], [data-mode="file"] noscript { display: none !important; }
+.price, .qty { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+a { color: inherit; text-decoration-color: var(--border); text-underline-offset: 3px; }
+a:hover { color: var(--accent); }
+tr[hidden] { display: none; }
+@media (max-width: 640px) {
+  thead { display: none; }
+  table, tbody { display: block; }
+  tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  td { padding: 0; border: 0; }
+  .name { grid-row: span 2; }
+  .price { grid-area: 1 / 2; }
+  .qty { grid-area: 2 / 2; }
+  .mana { text-align: right; }
+}
+</style>
+</head>
+<body data-mode="link">
+<main>
+<h1>MTG 所有カード一覧</h1>
+<p id="about" role="status">読み込み中…</p>
+<noscript><p>この一覧を見るには JavaScript を有効にしてください。</p></noscript>
+<p id="note">価格は海外（TCGplayer）で一番安い版をもとにした目安です。日本の店の値段とは違います。カード名を押すと Scryfall でカードを見られます。</p>
+<div id="controls" hidden>
+  <input id="search" type="search" placeholder="カード名で探す（英語・日本語）" aria-label="カード名で探す">
+  <div id="types" class="line" role="group" aria-label="種類で絞り込む"></div>
+  <div id="colors" class="line" role="group" aria-label="色で絞り込む"></div>
+  <div class="line">
+    <select id="sort" aria-label="並べ替え">
+      <option value="name">カード名順</option>
+      <option value="price-desc">価格の高い順</option>
+      <option value="price-asc">価格の安い順</option>
+      <option value="qty">枚数の多い順</option>
+    </select>
+    <span id="count" role="status"></span>
+  </div>
+</div>
+<table id="table">
+<thead><tr><th>カード名</th><th>種類</th><th>マナ</th><th class="price">参考価格</th><th class="qty">枚数</th></tr></thead>
+<tbody id="rows">
+
+</tbody>
+</table>
+</main>
+<script>
+(function () {
+  var body = document.getElementById("rows");
+  var rows = [];  // in name order
+  var types = [];
+  var colors = [];
+  function $(id) { return document.getElementById(id); }
+
+  // Any of the picked types; all of the picked colors ("無色": no color).
+  function fits(row, words) {
+    var d = row.dataset;
+    return words.every(function (word) { return d.n.indexOf(word) >= 0; })
+      && (!types.length || types.some(function (type) { return d.t.indexOf(type) >= 0; }))
+      && colors.every(function (color) { return color === "C" ? d.c === "" : d.c.indexOf(color) >= 0; });
+  }
+  function filter() {
+    var words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+    var kinds = 0, copies = 0;
+    rows.forEach(function (row) {
+      var on = fits(row, words);
+      row.hidden = !on;
+      if (on) { kinds++; copies += Number(row.dataset.q); }
+    });
+    $("count").textContent = kinds ? kinds + "種 / " + copies + "枚を表示" : "当てはまるカードはありません";
+  }
+  // Cards without a price go last either way.
+  function sort() {
+    var by = $("sort").value;
+    var sorted = rows.slice();
+    if (by !== "name") sorted.sort(function (a, b) {
+      if (by === "qty") return b.dataset.q - a.dataset.q;
+      var x = Number(a.dataset.p), y = Number(b.dataset.p);
+      if (!x || !y) return (x ? 0 : 1) - (y ? 0 : 1);
+      return by === "price-asc" ? x - y : y - x;
+    });
+    var all = document.createDocumentFragment();
+    sorted.forEach(function (row) { all.appendChild(row); });
+    body.appendChild(all);
+  }
+  function buttons(box, picked, choices) {
+    choices.forEach(function (choice) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = choice[1];
+      button.setAttribute("aria-pressed", "false");
+      button.addEventListener("click", function () {
+        var at = picked.indexOf(choice[0]);
+        if (at >= 0) picked.splice(at, 1); else picked.push(choice[0]);
+        button.setAttribute("aria-pressed", at < 0 ? "true" : "false");
+        filter();
+      });
+      box.appendChild(button);
+    });
+  }
+  buttons($("types"), types, ["土地", "クリーチャー", "プレインズウォーカー", "インスタント", "ソーサリー", "エンチャント", "アーティファクト", "バトル"].map(function (type) { return [type, type]; }));
+  buttons($("colors"), colors, [["W", "白"], ["U", "青"], ["B", "黒"], ["R", "赤"], ["G", "緑"], ["C", "無色"]]);
+  $("search").addEventListener("input", filter);
+  $("sort").addEventListener("change", sort);
+
+  function start() {
+    rows = Array.prototype.slice.call(body.rows);
+    $("controls").hidden = $("table").hidden = $("note").hidden = false;
+    sort();
+    filter();
+  }
+
+  // --- behind a link: #<Gist>.<key> ----------------------------------------------------
+
+  function Refused(message) { this.message = message; }
+
+  function bytesOf(text) {
+    var raw = atob(text.trim());
+    var bytes = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return bytes;
+  }
+
+  // GitHub's API gives the newest list but limits the requests of one network;
+  // past the limit the file itself, up to five minutes old.
+  function read(id) {
+    var name = "mtg-cards.txt";
+    var gone = new Refused("この共有は終わっています。持ち主に新しいリンクをもらってください。");
+    function plain(url) {
+      return fetch(url).then(function (response) {
+        if (response.status === 404) throw gone;
+        if (!response.ok) throw new Refused("一覧を読み込めません（HTTP " + response.status + "）。しばらくしてから開き直してください。");
+        return response.text();
+      });
+    }
+    var file = "https://gist.githubusercontent.com/" + location.hostname.split(".")[0] + "/" + id + "/raw/" + name;
+    return fetch("https://api.github.com/gists/" + id).then(function (response) {
+      if (response.status === 404) throw gone;
+      if (!response.ok) return plain(file);
+      return response.json().then(function (gist) {
+        var item = (gist.files || {})[name];
+        if (!item) throw gone;
+        return item.truncated ? plain(item.raw_url) : item.content;
+      });
+    });
+  }
+
+  function decrypt(text, key) {
+    if (!window.DecompressionStream || !window.crypto || !crypto.subtle) {
+      throw new Refused("このブラウザは古いため一覧を開けません。新しいブラウザで開いてください。");
+    }
+    var data = bytesOf(text);
+    var secret = new Uint8Array(key.match(/../g).map(function (hex) { return parseInt(hex, 16); }));
+    return crypto.subtle.importKey("raw", secret, "AES-GCM", false, ["decrypt"]).then(function (imported) {
+      return crypto.subtle.decrypt({ name: "AES-GCM", iv: data.slice(0, 12) }, imported, data.slice(12));
+    }).then(function (packed) {
+      return new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"))).json();
+    }, function () {
+      throw new Refused("共有リンクが正しくありません。リンク全体をコピーして開いてください。");
+    });
+  }
+
+  function cell(row, kind, text) {
+    var td = row.insertCell();
+    td.className = kind;
+    td.textContent = text;
+    return td;
+  }
+
+  // name, ja, quantity, type, land, mana, colors, known, usd, price
+  function addRow(card) {
+    var row = body.insertRow();
+    row.dataset.n = (card[0] + " " + card[1]).toLowerCase();
+    row.dataset.t = card[3] + (card[4] ? " 土地" : "");
+    row.dataset.c = card[7] ? card[6] : "?";
+    row.dataset.p = card[8];
+    row.dataset.q = card[2];
+    var name = cell(row, "name", "");
+    var link = document.createElement("a");
+    link.href = "https://scryfall.com/search?q=" + encodeURIComponent('!"' + card[0].split("//")[0].trim().replace(/"/g, "") + '"');
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = card[0];
+    name.appendChild(link);
+    if (card[1]) name.appendChild(document.createElement("small")).textContent = card[1];
+    cell(row, "kind", card[3]);
+    cell(row, "mana", card[5]);
+    cell(row, "price", card[9]);
+    cell(row, "qty", card[2] + "枚");
+  }
+
+  function open() {
+    $("controls").hidden = $("table").hidden = $("note").hidden = true;
+    body.textContent = "";
+    $("about").textContent = "読み込み中…";
+    var link = location.hash.match(/^#([0-9a-f]{20,40})\.([0-9a-f]{32})$/);
+    Promise.resolve().then(function () {
+      if (!link) throw new Refused("共有リンクが正しくありません。リンク全体をコピーして開いてください。");
+      return read(link[1]);
+    }).then(function (text) { return decrypt(text, link[2]); }).then(function (data) {
+      data.cards.forEach(addRow);
+      var copies = data.cards.reduce(function (sum, card) { return sum + card[2]; }, 0);
+      $("about").textContent = data.cards.length.toLocaleString() + "種 / " + copies.toLocaleString() + "枚（" + data.date + "の内容）";
+      start();
+    }).catch(function (error) {
+      $("about").textContent = error instanceof Refused ? error.message
+        : "一覧を読み込めません。通信を確かめて開き直してください。";
+    });
+  }
+
+  if (document.body.dataset.mode === "link") {
+    window.addEventListener("hashchange", open);
+    open();
+  } else start();
+})();
+</script>
+</body>
+</html>
