@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.github.com https://gist.githubusercontent.com">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.scryfall.com https://api.github.com https://gist.githubusercontent.com; img-src https://cards.scryfall.io">
 <title>MTG 所有カード一覧</title>
 <style>
 :root { color-scheme: light dark; --bg: #f6f7f9; --surface: #fff; --text: #1c2430; --muted: #5b6675; --border: #d9dee6; --accent: #1f5fbf; --accent-soft: #e3edfb; }
@@ -30,6 +30,16 @@ td small { display: block; color: var(--muted); font-size: 13px; }
 .kind, .mana { color: var(--muted); font-size: 13px; }
 [hidden], [data-mode="file"] noscript { display: none !important; }
 .price, .qty { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+th button { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
+th button:hover, th[aria-sort] button { color: var(--accent); }
+#card { overscroll-behavior: contain; position: fixed; z-index: 5; width: 280px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto; padding: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 32px rgba(0, 0, 0, .28); font-size: 13px; }
+#card.two { width: 480px; }
+#card .images { display: flex; gap: 8px; }
+#card img { flex: 1; min-width: 0; width: 100%; aspect-ratio: 488 / 680; border-radius: 4.75% / 3.5%; background: var(--border); }
+#card h2 { margin: 10px 0 0; font-size: 15px; line-height: 1.4; }
+#card .sub { color: var(--muted); }
+#card .text { margin-top: 6px; white-space: pre-line; }
+#card .link { display: inline-block; margin-top: 10px; padding: 6px 0; color: var(--accent); }
 a { color: inherit; text-decoration-color: var(--border); text-underline-offset: 3px; }
 a:hover { color: var(--accent); }
 tr[hidden] { display: none; }
@@ -50,34 +60,39 @@ tr[hidden] { display: none; }
 <h1>MTG 所有カード一覧</h1>
 <p id="about" role="status">読み込み中…</p>
 <noscript><p>この一覧を見るには JavaScript を有効にしてください。</p></noscript>
-<p id="note">価格は海外（TCGplayer）で一番安い版をもとにした目安です。日本の店の値段とは違います。カード名を押すと Scryfall でカードを見られます。</p>
+<p id="note">価格は海外（TCGplayer）で一番安い版をもとにした目安です。日本の店の値段とは違います。<span id="how">カード名を押すと Scryfall でカードを見られます。</span></p>
 <div id="controls" hidden>
   <input id="search" type="search" placeholder="カード名で探す（英語・日本語）" aria-label="カード名で探す">
   <div id="types" class="line" role="group" aria-label="種類で絞り込む"></div>
   <div id="colors" class="line" role="group" aria-label="色で絞り込む"></div>
   <div class="line">
     <select id="sort" aria-label="並べ替え">
-      <option value="name">カード名順</option>
-      <option value="price-desc">価格の高い順</option>
-      <option value="price-asc">価格の安い順</option>
-      <option value="qty">枚数の多い順</option>
+      <option value="name">カード名</option>
+      <option value="type">種類</option>
+      <option value="color">色</option>
+      <option value="price">価格</option>
+      <option value="qty">枚数</option>
     </select>
+    <button id="direction" type="button"></button>
     <span id="count" role="status"></span>
   </div>
 </div>
 <table id="table">
-<thead><tr><th>カード名</th><th>種類</th><th>マナ</th><th class="price">参考価格</th><th class="qty">枚数</th></tr></thead>
+<thead><tr><th data-sort="name">カード名</th><th data-sort="type">種類</th><th data-sort="color">マナ</th><th class="price" data-sort="price">参考価格</th><th class="qty" data-sort="qty">枚数</th></tr></thead>
 <tbody id="rows">
 
 </tbody>
 </table>
 </main>
+<div id="card" role="region" aria-label="カードの内容" hidden></div>
 <script>
 (function () {
   var body = document.getElementById("rows");
   var rows = [];  // in name order
   var types = [];
   var colors = [];
+  var TYPES = ["土地", "クリーチャー", "プレインズウォーカー", "インスタント", "ソーサリー", "エンチャント", "アーティファクト", "バトル"];
+  var order = { by: "name", down: false };
   function $(id) { return document.getElementById(id); }
 
   // Any of the picked types; all of the picked colors ("無色": no color).
@@ -97,19 +112,48 @@ tr[hidden] { display: none; }
     });
     $("count").textContent = kinds ? kinds + "種 / " + copies + "枚を表示" : "当てはまるカードはありません";
   }
-  // Cards without a price go last either way.
+  function typeRank(d) {
+    var front = d.t.split(" // ")[0];
+    var rank = TYPES.findIndex(function (type) { return front.indexOf(type) >= 0; });
+    return rank < 0 ? null : rank;
+  }
+  // 白 青 黒 赤 緑, then two colors and more, then no color.
+  function colorRank(d) {
+    if (d.c === "?") return null;
+    var places = d.c.split("").map(function (color) { return "WUBRG".indexOf(color); }).join("");
+    return (d.c.length || 6) * 100000 + Number((places + "00000").slice(0, 5));
+  }
+  var KEYS = {
+    name: function (d, index) { return index; },
+    type: typeRank,
+    color: colorRank,
+    price: function (d) { return Number(d.p) || null; },
+    qty: function (d) { return Number(d.q); }
+  };
+  // Cards without a price (or a type) go last either way; ties keep the name order.
   function sort() {
-    var by = $("sort").value;
-    var sorted = rows.slice();
-    if (by !== "name") sorted.sort(function (a, b) {
-      if (by === "qty") return b.dataset.q - a.dataset.q;
-      var x = Number(a.dataset.p), y = Number(b.dataset.p);
-      if (!x || !y) return (x ? 0 : 1) - (y ? 0 : 1);
-      return by === "price-asc" ? x - y : y - x;
-    });
+    var sign = order.down ? -1 : 1;
     var all = document.createDocumentFragment();
-    sorted.forEach(function (row) { all.appendChild(row); });
+    rows.map(function (row, index) {
+      return { row: row, index: index, key: KEYS[order.by](row.dataset, index) };
+    }).sort(function (a, b) {
+      if (a.key === null || b.key === null) return (a.key === null) - (b.key === null) || a.index - b.index;
+      return sign * (a.key - b.key) || a.index - b.index;
+    }).forEach(function (each) { all.appendChild(each.row); });
     body.appendChild(all);
+    $("sort").value = order.by;
+    $("direction").textContent = order.down ? "降順 ▼" : "昇順 ▲";
+    $("direction").title = order.down ? "昇順に変える" : "降順に変える";
+    document.querySelectorAll("th[data-sort]").forEach(function (head) {
+      var on = head.dataset.sort === order.by;
+      if (on) head.setAttribute("aria-sort", order.down ? "descending" : "ascending"); else head.removeAttribute("aria-sort");
+      head.querySelector("span").textContent = on ? (order.down ? "▼" : "▲") : "↕";
+    });
+  }
+  // The same column again turns the order round; the price and the copies start from the most.
+  function orderBy(by) {
+    order = { by: by, down: by === order.by ? !order.down : by === "price" || by === "qty" };
+    sort();
   }
   function buttons(box, picked, choices) {
     choices.forEach(function (choice) {
@@ -126,17 +170,205 @@ tr[hidden] { display: none; }
       box.appendChild(button);
     });
   }
-  buttons($("types"), types, ["土地", "クリーチャー", "プレインズウォーカー", "インスタント", "ソーサリー", "エンチャント", "アーティファクト", "バトル"].map(function (type) { return [type, type]; }));
+  buttons($("types"), types, TYPES.map(function (type) { return [type, type]; }));
   buttons($("colors"), colors, [["W", "白"], ["U", "青"], ["B", "黒"], ["R", "赤"], ["G", "緑"], ["C", "無色"]]);
   $("search").addEventListener("input", filter);
-  $("sort").addEventListener("change", sort);
+  $("sort").addEventListener("change", function () { orderBy($("sort").value); });
+  $("direction").addEventListener("click", function () { orderBy(order.by); });
+  document.querySelectorAll("th[data-sort]").forEach(function (head) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.textContent = head.textContent + " ";
+    button.appendChild(document.createElement("span")).setAttribute("aria-hidden", "true");
+    button.addEventListener("click", function () { orderBy(head.dataset.sort); });
+    head.textContent = "";
+    head.appendChild(button);
+  });
 
   function start() {
     rows = Array.prototype.slice.call(body.rows);
     $("controls").hidden = $("table").hidden = $("note").hidden = false;
+    $("how").textContent = "カード名にマウスを合わせると（スマホでは押すと）、カードの画像と内容が出ます。";
     sort();
     filter();
   }
+
+  // --- the card under the pointer --------------------------------------------------------
+  //
+  // From Scryfall: a Japanese printing, or the English card when there is none or no scan
+  // of it.  One request at a time, half a second apart (Scryfall's limit), and only for
+  // the card still pointed at.  Fingers get the same by a tap on the name.
+
+  var cards = {};      // front name -> what to show
+  var wanted = null;   // {front, link}
+  var busy = false;
+  var asked = 0;
+  var timer = null;
+  var byTouch = false;
+  var DROPPED = {};
+  var SYMBOLS = { W: "白", U: "青", B: "黒", R: "赤", G: "緑", C: "無", T: "タップ", Q: "アンタップ" };
+
+  function ask(url, front) {
+    return new Promise(function (resolve) { setTimeout(resolve, Math.max(0, asked + 500 - Date.now())); }).then(function () {
+      if (!wanted || wanted.front !== front) throw DROPPED;
+      asked = Date.now();
+      return fetch("https://api.scryfall.com/cards/" + url);
+    }).then(function (response) {
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return response.json();
+    });
+  }
+
+  function imagesOf(card) {
+    if (!card || (card.image_status !== "highres_scan" && card.image_status !== "lowres")) return [];
+    return (card.image_uris ? [card] : card.card_faces || []).map(function (face) { return (face.image_uris || {}).normal; }).filter(Boolean);
+  }
+
+  function japanese(text) { return /[ぁ-んァ-ヶ一-龠]/.test(text || ""); }
+
+  // 金（きん）属（ぞく） is 金属; {2}{W} is 2白.
+  function plain(text) {
+    return text.replace(/（[ぁ-ゖー]+）/g, "").replace(/\{([^}]+)\}/g, function (all, symbol) {
+      var words = symbol.split("/").map(function (part) { return SYMBOLS[part] || part; }).join("/");
+      return words.length > 1 || symbol === "T" ? "[" + words + "]" : words;
+    });
+  }
+
+  function sidesOf(card) {
+    return (card.card_faces || [card]).map(function (face) {
+      var text = face.printed_text || face.oracle_text || "";
+      return {
+        name: japanese(face.printed_name) ? plain(face.printed_name) : face.name,
+        cost: plain(face.mana_cost || ""),
+        text: japanese(text) ? plain(text) : text,
+        size: face.power !== undefined ? face.power + "/" + face.toughness : face.loyalty ? "忠誠度 " + face.loyalty : ""
+      };
+    });
+  }
+
+  function load(front) {
+    var quoted = encodeURIComponent('!"' + front.replace(/"/g, "") + '" lang:ja');
+    return ask("search?unique=cards&q=" + quoted, front).then(function (found) {
+      var ja = found && found.data[0];
+      if (imagesOf(ja).length) return { images: imagesOf(ja), sides: sidesOf(ja) };
+      return ask("named?exact=" + encodeURIComponent(front), front).then(function (en) {
+        if (!ja && !en) return { images: [], sides: [], note: "Scryfall にこのカードがありません。" };
+        return { images: imagesOf(en), sides: sidesOf(ja || en) };
+      });
+    });
+  }
+
+  function work() {
+    if (busy || !wanted || cards[wanted.front]) return;
+    var front = wanted.front;
+    busy = true;
+    load(front).then(function (card) {
+      cards[front] = card;
+      if (wanted && wanted.front === front) draw(card);
+    }, function (error) {
+      if (error !== DROPPED && wanted && wanted.front === front) draw({ images: [], sides: [], note: "カードの内容を読み込めません。少し待ってからもう一度試してください。" });
+    }).then(function () {
+      busy = false;
+      if (wanted && wanted.front !== front) work();
+    });
+  }
+
+  function add(parent, tag, kind, text) {
+    var element = parent.appendChild(document.createElement(tag));
+    if (kind) element.className = kind;
+    if (text) element.textContent = text;
+    return element;
+  }
+
+  function draw(card) {
+    var box = $("card");
+    var row = wanted.link.closest("tr");
+    box.textContent = "";
+    box.className = card.images.length > 1 ? "two" : "";
+    if (card.images.length) {
+      var images = add(box, "div", "images");
+      card.images.forEach(function (url) { var image = add(images, "img"); image.alt = ""; image.src = url; });
+    }
+    if (!card.sides.length) add(box, "h2", "", wanted.link.textContent);
+    var listed = (row.querySelector(".name small") || { textContent: "" }).textContent.split(" // ");
+    card.sides.forEach(function (side, index) {
+      add(box, "h2", "", japanese(side.name) ? side.name : listed[index] || side.name);
+      if (side.cost || side.size) add(box, "div", "sub", [side.cost && "マナ・コスト " + side.cost, side.size].filter(Boolean).join("　"));
+      if (side.text) add(box, "div", "text", side.text);
+    });
+    if (card.sides.length) add(box, "div", "sub", row.querySelector(".kind").textContent).style.marginTop = "6px";
+    if (card.note) add(box, "div", "sub", card.note);
+    if (byTouch) {
+      var link = add(box, "a", "link", "Scryfall で開く");
+      link.href = wanted.link.href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+    box.hidden = false;
+    place(box, wanted.link.closest("td").getBoundingClientRect());
+  }
+
+  // Beside the column of names, which stays free to point at; over the middle on a narrow screen.
+  function place(box, name) {
+    var width = box.offsetWidth, height = box.offsetHeight;
+    var left = name.right + 8;
+    if (left + width > innerWidth - 12) left = name.left - width - 8;
+    if (left < 12) left = innerWidth > 700 ? innerWidth - width - 12 : (innerWidth - width) / 2;
+    box.style.left = Math.max(12, left) + "px";
+    box.style.top = Math.max(12, Math.min(name.top - 40, innerHeight - height - 12)) + "px";
+  }
+
+  function show(link, touch) {
+    clearTimeout(timer);
+    byTouch = touch;
+    wanted = { front: link.textContent.split("//")[0].trim(), link: link };
+    draw(cards[wanted.front] || { images: [], sides: [], note: "読み込み中…" });
+    work();
+  }
+
+  function hide() {
+    clearTimeout(timer);
+    wanted = null;
+    $("card").hidden = true;
+  }
+
+  function nameAt(event) {
+    var cell = event.target.closest ? event.target.closest("#rows td.name") : null;
+    return cell && cell.querySelector("a");
+  }
+
+  // A moment's wait, so that crossing the list does not open every card.  The card
+  // stays while the pointer is on it, to scroll a long text.
+  document.addEventListener("pointerover", function (event) {
+    if (event.pointerType !== "mouse") return;
+    var link = nameAt(event);
+    if (link) {
+      if (wanted && wanted.link === link) { clearTimeout(timer); return; }
+      clearTimeout(timer);
+      timer = setTimeout(function () { show(link, false); }, wanted ? 80 : 200);
+    } else if ($("card").contains(event.target)) clearTimeout(timer);
+    else { clearTimeout(timer); timer = setTimeout(hide, 150); }
+  });
+  document.documentElement.addEventListener("mouseleave", hide);
+  var pointer = "mouse";
+  document.addEventListener("pointerdown", function (event) {
+    pointer = event.pointerType;
+    if (wanted && !$("card").contains(event.target) && !nameAt(event)) hide();
+  });
+  body.addEventListener("click", function (event) {
+    var link = nameAt(event);
+    if (!link || pointer === "mouse" || event.detail === 0) return;  // a mouse or the Enter key follows the link
+    event.preventDefault();
+    if (wanted && wanted.link === link) hide(); else show(link, true);
+  });
+  body.addEventListener("focusin", function (event) {
+    if (event.target.matches("a:focus-visible")) show(event.target, false);
+  });
+  body.addEventListener("focusout", function () { if (!byTouch) hide(); });
+  document.addEventListener("keydown", function (event) { if (event.key === "Escape") hide(); });
+  // The name that comes under the pointer meanwhile still opens (its timer stays).
+  window.addEventListener("scroll", function () { wanted = null; $("card").hidden = true; }, { passive: true });
 
   // --- behind a link: #<Gist>.<key> ----------------------------------------------------
 
@@ -218,6 +450,7 @@ tr[hidden] { display: none; }
   }
 
   function open() {
+    hide();
     $("controls").hidden = $("table").hidden = $("note").hidden = true;
     body.textContent = "";
     $("about").textContent = "読み込み中…";
